@@ -68,15 +68,18 @@ packet/corr-500bdcb7dacac332/
 The script checks that every schema file is listed in `SHA256SUMS` and matches
 its recorded hash, that both record files parse and every record matches its
 shipped schema, that every trace cites the policy bundle shipped in the packet
-and the shipped policy file hashes to it, that every evidence record closes
-the loop on an allowed decision with matching correlation id, trace id and
-action and a result the schema knows, that no allowed decision is missing its
+and the shipped policy file hashes to it, that every decision is `allow` or
+`deny`, that every evidence record closes the loop on an allowed decision with
+matching correlation id, trace id and action and a result the schema knows,
+that no allowed decision is missing its own
 evidence (a record whose result is `skipped` is not evidence that the action
 ran, and one whose result is `error` is named on the line), and that the
-observability pointer names the trace's correlation, trace and span ids. A
-packet that ships no policy file gets `not evidenced` on the policy line, not
-`ok`. The script checks no signature: a packet is as trustworthy as where you
-got it. It needs `bash` and `python3`. CI runs the same script on every push.
+observability pointer names the trace's correlation, trace and span ids. When
+one correlation id carries several decisions, an evidence record is matched to
+its own by trace id and action, then by the resource, environment and span id
+it names. A packet that ships no policy file gets `not evidenced` on the policy
+line, not `ok`, and so does a pointer that leaves out an id. The script checks
+no signature: a packet is as trustworthy as where you got it. It needs `bash` and `python3`. CI runs the same script on every push.
 
 Point it at your own packet once you have one:
 
@@ -103,9 +106,9 @@ It reads `audit.json` and `RUN_REPORT.md` (or `run_report.md`), and
 `prepared.json` and the run log when present, in the form the kestrel engine saves a Claude
 cloud session. It prints what it mapped and what such an export cannot
 evidence: a session audited after it pushed has no policy decision from before
-the action, no time per push and no image digest. `fixtures/` holds one real
-session; `./selftest.sh` maps it, verifies it and checks that broken packets
-are named failures.
+the action, no time per push and no image digest. `fixtures/` holds two real
+sessions; `./selftest.sh` maps both, verifies packets and checks that broken
+ones are named failures.
 
 ## How the packet is produced
 
