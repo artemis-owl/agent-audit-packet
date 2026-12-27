@@ -69,4 +69,7 @@ echo "ok   a broken or missing packet is a named FAIL, never a traceback"
 expect 1 "FAIL: the source directory has no audit.json" ./map-session.sh "$T" "$T/out2"
 echo "ok   a source directory with no audit result is a named FAIL"
 
+out="$(python3 -B test_packet.py 2>&1)" || { echo "$out" >&2; fail "test_packet.py"; }
+echo "ok   test_packet.py: several decisions on one correlation id, report headings, pointers and the mapper's options"
+
 echo "PASS: selftest"

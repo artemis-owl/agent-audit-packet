@@ -17,6 +17,7 @@ import hashlib, json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 counts = {"FAIL": 0, "NE": 0}
 RESULTS = ("ok", "error", "skipped")  # schemas/evidence.avsc, field `result`
+DECISIONS = ("allow", "deny")  # schemas/decision_trace.avsc, field `policy.decision`
 
 
 def ok(text):
@@ -48,7 +49,7 @@ def jsonl(name):
     if not f.is_file():
         return None, f"{name} is missing"
     rows = []
-    for n, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+    for n, line in enumerate(f.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
         if not line.strip():
             continue
         try:
@@ -143,6 +144,22 @@ def shape(rows, name, schema_name):
     return None
 
 
+def decision_for(e, traces, closed):
+    """Index of the decision an evidence record belongs to, or None. A correlation id may carry
+    several decisions, so each step narrows them and one that leaves none is passed over: the same
+    trace_id and action, the resource and environment the evidence names, its span_id. Of the
+    decisions still left, an allowed one comes first, then one with no evidence yet."""
+    left = [n for n, t in enumerate(traces)
+            if e.get("correlation_id") and t.get("correlation_id") == e["correlation_id"]]
+    for fits in (
+        lambda t: e.get("trace_id") == t.get("trace_id") and e.get("action") == at(t, "request", "action"),
+        lambda t: all(at(e, "details", k) in (None, at(t, "request", k)) for k in ("resource", "environment")),
+        lambda t: e.get("span_id") is not None and e["span_id"] == t.get("span_id"),
+    ):
+        left = [n for n in left if fits(traces[n])] or left
+    return min(left, key=lambda n: (at(traces[n], "policy", "decision") != "allow", n in closed), default=None)
+
+
 def check():
     if not p.is_dir():
         bad("packet", "no such packet directory")
@@ -223,17 +240,23 @@ def check():
 
     # 4. Every evidence record closes the loop on an allowed decision.
     what = "every evidence record closes the loop on an allowed decision"
+    closed = {}  # index of a decision -> the results of the evidence records that belong to it
     if not parsed:
         bad(what, "the record files did not parse")
     else:
-        by_corr = {t.get("correlation_id"): t for t in traces}
         broken, undecided, unrecorded = [], {}, 0
+        for n, t in enumerate(traces, 1):
+            if at(t, "policy", "decision") not in DECISIONS:
+                broken.append(f"decision_traces.jsonl:{n} records decision {at(t, 'policy', 'decision')!r}, "
+                              "not one of allow, deny")
         for n, e in enumerate(evidence, 1):
             where = f"evidence.jsonl:{n}"
-            t = by_corr.get(e.get("correlation_id")) if e.get("correlation_id") else None
-            if t is None:
+            found = decision_for(e, traces, closed)
+            if found is None:
                 broken.append(f"{where} has no decision trace for correlation_id {e.get('correlation_id')!r}")
                 continue
+            t = traces[found]
+            closed.setdefault(found, []).append(e.get("result"))
             if e.get("trace_id") != t.get("trace_id"):
                 broken.append(f"{where} and its trace disagree on trace_id")
             if e.get("action") != at(t, "request", "action"):
@@ -268,14 +291,18 @@ def check():
         # Evidence is a record that the action ran. A record whose result is
         # `skipped` says it did not, so it is not evidence of execution; one
         # whose result is `error` says it ran and failed, and the line says so.
-        results = {}
-        for e in evidence:
-            results.setdefault(e.get("correlation_id"), []).append(e.get("result"))
-        allowed = [t.get("correlation_id") for t in traces if at(t, "policy", "decision") == "allow"]
-        orphans = [c for c in allowed if c not in results]
-        skipped = [c for c in allowed if c in results and all(r == "skipped" for r in results[c])]
-        failed = [c for c in allowed if c in results and c not in skipped
-                  and not any(r == "ok" for r in results[c])]
+        ids = [t.get("correlation_id") for t in traces]
+
+        def named(ns):
+            """Correlation ids; one that carries several decisions also says which is meant."""
+            return [ids[n] if ids.count(ids[n]) == 1 else
+                    f"{ids[n]} (decision_traces.jsonl:{n + 1}, {at(traces[n], 'request', 'action')})" for n in ns]
+
+        allowed = [n for n, t in enumerate(traces) if at(t, "policy", "decision") == "allow"]
+        orphans = named(n for n in allowed if n not in closed)
+        skipped = named(n for n in allowed if n in closed and all(r == "skipped" for r in closed[n]))
+        failed = named(n for n in allowed if n in closed and "ok" not in closed[n]
+                       and any(r != "skipped" for r in closed[n]))
         if orphans or skipped:
             why = []
             if orphans:
@@ -297,11 +324,12 @@ def check():
         absent(what, p_err)
     elif p_err:
         bad(what, p_err)
-    elif ptr.get("trace_id") is None:
-        absent(what, "observability/pointers.json names no trace_id")
     else:
+        # A span id is optional in a trace; a pointer lacks one only if some trace has one.
+        unnamed = [k for k in ("correlation_id", "trace_id", "span_id")
+                   if ptr.get(k) is None and any(t.get(k) is not None for t in traces)]
         why = []
-        if any(t.get("trace_id") != ptr["trace_id"] for t in traces):
+        if ptr.get("trace_id") is not None and any(t.get("trace_id") != ptr["trace_id"] for t in traces):
             why.append("the pointer's trace_id is not the trace's")
         if ptr.get("correlation_id") is not None and any(t.get("correlation_id") != ptr["correlation_id"] for t in traces):
             why.append("the pointer's correlation_id is not the trace's")
@@ -309,6 +337,8 @@ def check():
             why.append("the pointer's span_id is no trace's")
         if why:
             bad(what, "; ".join(why))
+        elif unnamed:
+            absent(what, f"observability/pointers.json names no {', '.join(unnamed)}")
         else:
             ok(what)
 

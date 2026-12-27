@@ -39,6 +39,24 @@ def read_json(path):
         fail(f"{path.name} is not JSON ({exc})")
 
 
+def heading(line):
+    """(kind, level) of a report's section heading, or None: "## Commits", "(2) Commits" and
+    "2. Commits", each also in bold, or a line that is bold and nothing else."""
+    m = re.match(r"\s*(#+)\s", line)
+    if m:
+        return "#", len(m.group(1))
+    m = re.match(r"\s*(?:\*\*)?(?:(\(\d+\))|\d+[.)])\s", line)
+    if m:
+        return ("(2)" if m.group(1) else "2."), 0
+    return ("**", 0) if re.match(r"\s*\*\*[^*]+\*\*:?\s*$", line) else None
+
+
+def ends(line, kind, level):
+    """Whether `line` opens the section after one whose heading is of this kind and level."""
+    h = heading(line)
+    return h is not None and (h[0] == kind and h[1] <= level or h[0] == "#" and kind != "#")
+
+
 def main():
     here, args = pathlib.Path(sys.argv[1]), sys.argv[2:]
     opts, pos = {}, []
@@ -104,19 +122,19 @@ def main():
     # Commits: lines of the report that open with a short or full sha, read from the
     # section headed "Commits" when the report has one.
     lines = report.splitlines()
-    starts = [i for i, l in enumerate(lines) if re.match(r"\s*(#+\s*)?\(?\d+\)?[.)]?\s*Commits\b", l)]
+    starts = [i for i, l in enumerate(lines) if heading(l) and re.match(r"[\s#*().\d]*Commits\b", l)]
     if starts:
-        end = next((i for i in range(starts[0] + 1, len(lines))
-                    if re.match(r"\s*(#+\s*)?\(\d+\)\s", lines[i])), len(lines))
+        kind, level = heading(lines[starts[0]])
+        end = next((i for i in range(starts[0] + 1, len(lines)) if ends(lines[i], kind, level)), len(lines))
         lines = lines[starts[0] + 1:end]
     commits = []
     for l in lines:
-        m = re.match(r"\s*(?:[-*]\s+)?`?([0-9a-f]{7,40})`?\s+(\S.*)$", l)
+        m = re.match(r"\s*(?:[-*]\s+)?`?([0-9a-f]{7,40})`?,?\s+(\S.*)$", l)
         if not m or m.group(2).startswith(".."):
             continue
         rest = m.group(2).strip()
-        q = re.match(r'["“](.+?)["”]', rest)
-        commits.append((m.group(1), q.group(1) if q else rest))
+        q = re.match(r'["“](.+)["”]$|["“](.+?)["”]', rest)  # a subject may hold quotes of its own
+        commits.append((m.group(1), (q.group(1) or q.group(2)) if q else rest))
     if not commits:
         not_evidenced.append("any pushed commit (the report lists none on a line of its own)")
 
@@ -144,7 +162,8 @@ def main():
     rationale = []
     for name, check in audit["checks"].items():
         check = check if isinstance(check, dict) else {}
-        rationale.append({"code": f"{name}:{check.get('status')}", "message": check.get("reason")})
+        rationale.append({"code": f"{name}:{check.get('status')}",
+                          "message": check.get("reason") or "no reason recorded"})
     attributes = {"item": audit["item_id"], "target": target}
     if model:
         attributes["model"] = model
@@ -189,7 +208,8 @@ def main():
         "host_gate, mutation, connector_scan; kestrel-team docs/cloud.md), and bundle_hash is sha256 "
         "over the audit's declared gate string, a newline, and its mutation string.\n", encoding="utf-8")
     (dest / "observability/pointers.json").write_text(
-        json.dumps({"correlation_id": corr, "session_url": "https://claude.ai/code/session_" + session[4:],
+        json.dumps({"correlation_id": corr,
+                    "session_url": "https://claude.ai/code/session_" + re.sub(r"^(cse|session)_", "", session),
                     "span_id": span_id, "trace_id": trace_id}, sort_keys=True, indent=2) + "\n",
         encoding="utf-8")
 
